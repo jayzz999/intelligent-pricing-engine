@@ -8,6 +8,11 @@ venv/
 env/
 ENV/
 
+# Environment variables
+.env
+.env.*
+!.env.example
+
 # Jupyter
 .ipynb_checkpoints
 *.ipynb

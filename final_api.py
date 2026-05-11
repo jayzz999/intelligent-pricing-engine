@@ -10,8 +10,8 @@ import pandas as pd
 from datetime import datetime
 
 app = FastAPI(
-    title="Intelligence Pricing Engine - Production",
-    description="RF + XGB Ensemble with 79 Advanced Features",
+    title="Intelligent Marketplace Pricing Engine - Production",
+    description="Production-ready ML pricing, ranking, and listing intelligence for marketplace vehicle listings",
     version="2.0.0"
 )
 
@@ -195,7 +195,7 @@ async def startup():
 class VehicleInput(BaseModel):
     brand: str
     vehicle_type: str
-    year: int = Field(..., ge=1950, le=2024)
+    year: int = Field(..., ge=1950, le=datetime.now().year)
     gearbox: str
     power_ps: int = Field(..., ge=0, le=1000)
     fuel_type: str
@@ -224,10 +224,99 @@ class PricePrediction(BaseModel):
     features_used: int
     timestamp: str
 
+class RankListingInput(VehicleInput):
+    listed_price: float = Field(..., gt=0)
+    description: Optional[str] = Field(
+        "",
+        description="Optional listing description for spam and abnormal signal checks"
+    )
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "brand": "bmw",
+                "vehicle_type": "limousine",
+                "year": 2015,
+                "gearbox": "automatik",
+                "power_ps": 150,
+                "fuel_type": "benzin",
+                "odometer": 80000,
+                "listed_price": 9800,
+                "description": "Clean BMW limousine, GCC specs, full service history"
+            }
+        }
+
+class ListingRankResponse(BaseModel):
+    predicted_price: float
+    listed_price: float
+    fairness_score: float
+    price_label: str
+    ranking_boost: float
+    recommendation: str
+    abnormal_flags: List[str]
+    review_required: bool
+
+def calculate_listing_intelligence(vehicle: RankListingInput, predicted_price: float, market_reference_price: Optional[float] = None):
+    fairness_score = 1 - abs(vehicle.listed_price - predicted_price) / predicted_price
+    fairness_score = max(fairness_score, 0)
+    price_ratio = vehicle.listed_price / predicted_price
+
+    if price_ratio <= 0.60:
+        price_label = "Suspiciously Underpriced"
+    elif price_ratio < 0.95:
+        price_label = "Great Deal"
+    elif price_ratio <= 1.15:
+        price_label = "Fair Price"
+    else:
+        price_label = "Overpriced"
+
+    if price_label == "Great Deal":
+        ranking_boost = min(1.0, 0.20 + fairness_score * 0.65)
+        recommendation = "Boost in search results"
+    elif price_label == "Fair Price":
+        ranking_boost = min(0.75, 0.15 + fairness_score * 0.55)
+        recommendation = "Standard search placement"
+    elif price_label == "Overpriced":
+        ranking_boost = max(0.0, 0.40 - (price_ratio - 1.15))
+        recommendation = "Reduce ranking until price improves"
+    else:
+        ranking_boost = 0.05
+        recommendation = "Flag for marketplace review"
+
+    current_year = datetime.now().year
+    vehicle_age = max(current_year - vehicle.year, 0)
+    expected_mileage = vehicle_age * 15000
+    description = (vehicle.description or "").lower()
+    spam_keywords = ["urgent", "whatsapp", "call now", "limited offer", "guaranteed"]
+
+    abnormal_flags = []
+    if price_ratio <= 0.60:
+        abnormal_flags.append("listed price is at least 40% below predicted market price")
+    if vehicle_age >= 5 and vehicle.odometer < expected_mileage * 0.25:
+        abnormal_flags.append("unusually low mileage for vehicle age")
+    if any(description.count(keyword) >= 3 for keyword in spam_keywords):
+        abnormal_flags.append("description contains repeated spam-like keywords")
+    if price_ratio >= 1.50:
+        abnormal_flags.append("price is far above expected category range")
+    if market_reference_price and (
+        vehicle.listed_price <= market_reference_price * 0.25
+        or vehicle.listed_price >= market_reference_price * 3.0
+    ):
+        abnormal_flags.append("price is extreme compared to brand/category average")
+
+    return {
+        "fairness_score": fairness_score,
+        "price_label": price_label,
+        "ranking_boost": ranking_boost,
+        "recommendation": recommendation,
+        "abnormal_flags": abnormal_flags,
+        "review_required": bool(abnormal_flags),
+    }
+
 @app.get("/")
 async def root():
     return {
-        "message": "Intelligence Pricing Engine - Production",
+        "message": "Intelligent Marketplace Pricing Engine - Production",
         "version": "2.0.0",
         "models": "Random Forest + XGBoost",
         "features": "79 engineered features",
@@ -293,10 +382,50 @@ async def predict_price(vehicle: VehicleInput):
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
 
+@app.post("/rank-listing", response_model=ListingRankResponse)
+async def rank_listing(vehicle: RankListingInput):
+    if not predictor:
+        raise HTTPException(status_code=503, detail="Predictor not loaded")
+
+    try:
+        result = predictor.predict({
+            'brand': vehicle.brand,
+            'vehicle_type': vehicle.vehicle_type,
+            'year': vehicle.year,
+            'gearbox': vehicle.gearbox,
+            'power_ps': vehicle.power_ps,
+            'fuel_type': vehicle.fuel_type,
+            'odometer': vehicle.odometer
+        })
+
+        predicted_price = float(result['ensemble'])
+        market_reference_price = None
+        if hasattr(predictor, "get_brand_stats"):
+            brand_stats = predictor.get_brand_stats(vehicle.brand)
+            market_reference_price = brand_stats.get("brand_price_mean")
+
+        intelligence = calculate_listing_intelligence(vehicle, predicted_price, market_reference_price)
+
+        return ListingRankResponse(
+            predicted_price=round(predicted_price, 2),
+            listed_price=round(vehicle.listed_price, 2),
+            fairness_score=round(intelligence["fairness_score"], 3),
+            price_label=intelligence["price_label"],
+            ranking_boost=round(intelligence["ranking_boost"], 2),
+            recommendation=intelligence["recommendation"],
+            abnormal_flags=intelligence["abnormal_flags"],
+            review_required=intelligence["review_required"]
+        )
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+
 if __name__ == "__main__":
     import uvicorn
     print("="*70)
-    print("🚀 Intelligence Pricing Engine - Production")
+    print("🚀 Intelligent Marketplace Pricing Engine - Production")
     print("="*70)
     print("📊 Models: Random Forest + XGBoost")
     print("🎯 Accuracy: R² = 0.97 (97%)")
